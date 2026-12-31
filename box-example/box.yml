@@ -1,0 +1,28 @@
+---
+- name: Example single-node HashiCorp Consul agent
+  hosts: www
+  become: true
+
+  vars:
+    root_dir: ..
+
+  pre_tasks:
+    - name: Display pre tasks section
+      ansible.builtin.debug:
+        msg: "Pre tasks section"
+
+  roles:
+    # Standalone consumer pattern: role referenced by its galaxy name, driven
+    # by plain vars (NOT the molecule include_role indirection).
+    - role: sa-hashicorp-consul
+      consul_version: "1.22.7"
+      consul_path: /usr/local/bin
+      consul_datacenter: dc1
+      consul_bind_addr: "0.0.0.0"
+      consul_client_addr: "0.0.0.0"
+      consul_http_port: 8500
+
+  tasks:
+    - name: Display tasks section
+      ansible.builtin.debug:
+        msg: "Tasks section"
