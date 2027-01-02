@@ -1,29 +1,99 @@
 ---
-  - name: Consul | Check if is present
-    command: "test -x {{consul_path}}/consul"
-    ignore_errors: yes
-    register: consul_present
-    tags:
-     - consul
+# Distribution, agent configuration and service management.
+# Source strategy = legacy shape preserved: get_url of the official upstream
+# zip from releases.hashicorp.com, now checksum-verified against the
+# published per-release SHA256SUMS (see defaults for the pin policy).
 
-  - name: Consul | Dependencies
-    apt: pkg="{{item}}" state="present"
-    with_items:
-     - curl
-     - unzip
-    when: consul_present | failed
-    tags:
-     - consul
+- name: Consul | check installed binary version
+  ansible.builtin.command: "{{ consul_path }}/consul version"
+  changed_when: false
+  failed_when: false
+  register: consul_installed
+  tags:
+    - consul
 
-  - name: Consul | Download
-    get_url: url="https://releases.hashicorp.com/consul/{{consul_version}}/consul_{{consul_version}}_{{consul_platform | default('linux')}}_amd64.zip" dest="/tmp/consul.zip"
-    when: consul_present | failed
-    tags:
-     - consul
+- name: Consul | download distribution ({{ consul_version }})
+  # legacy skip-if-present pattern, modernized to be version-aware: download
+  # only when the installed binary is missing or not the pinned version.
+  # get_url verifies the artifact against the pinned sha256 (upstream SUMS).
+  ansible.builtin.get_url:
+    url: "{{ consul_dist_url }}"
+    dest: "/tmp/consul_{{ consul_version }}_{{ consul_platform }}_amd64.zip"
+    mode: "0644"
+    checksum: "{{ consul_dist_checksum }}"
+  become: true
+  when: consul_installed.rc != 0 or consul_version not in consul_installed.stdout
+  notify: Restart consul
+  tags:
+    - consul
 
-  - name: Consul | Install
-    unarchive: src=/tmp/consul.zip dest="{{consul_path}}" copy=no
-    become: yes
-    when: consul_present | failed
-    tags:
-     - consul
+- name: Consul | install binary to {{ consul_path }}
+  ansible.builtin.unarchive:
+    src: "/tmp/consul_{{ consul_version }}_{{ consul_platform }}_amd64.zip"
+    dest: "{{ consul_path }}"
+    mode: "0755"
+    remote_src: true
+  become: true
+  when: consul_installed.rc != 0 or consul_version not in consul_installed.stdout
+  notify: Restart consul
+  tags:
+    - consul
+
+- name: Consul | render agent configuration
+  ansible.builtin.template:
+    src: consul.json.j2
+    dest: "{{ consul_config_dir }}/consul.json"
+    owner: root
+    group: "{{ consul_group }}"
+    mode: "0640"
+  become: true
+  notify: Restart consul
+  tags:
+    - consul
+
+- name: Consul | create systemd unit
+  ansible.builtin.template:
+    src: startup/consul.service.j2
+    dest: /etc/systemd/system/consul.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: ansible_service_mgr == 'systemd'
+  notify: Restart consul
+  tags:
+    - consul
+
+- name: Consul | create log directory (openrc)
+  ansible.builtin.file:
+    path: /var/log/consul
+    state: directory
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: "0750"
+  become: true
+  when: ansible_service_mgr == 'openrc'
+  tags:
+    - consul
+
+- name: Consul | create openrc service
+  ansible.builtin.template:
+    src: startup/consul.openrc.j2
+    dest: /etc/init.d/consul
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: ansible_service_mgr == 'openrc'
+  notify: Restart consul
+  tags:
+    - consul
+
+- name: Consul | start the service
+  ansible.builtin.service:
+    name: consul
+    state: started
+    enabled: true
+  become: true
+  tags:
+    - consul

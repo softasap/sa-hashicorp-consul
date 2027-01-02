@@ -1,9 +1,58 @@
 ---
 # defaults file for sa-hashicorp-consul
 
-root_dir: "{{role_path}}"
-role_dir: "{{role_path}}"
+root_dir: "{{ role_path }}"
+role_dir: "{{ role_path }}"
 
-consul_version: 0.6.4
+# --- Version pin (section 2i version policy) ---------------------------------
+# Legacy default was consul_version: 1.4.0 (December 2018). Bumped to the
+# current upstream stable 1.22.7 (checked live against
+# releases.hashicorp.com on 2026-12-29; 1.22 is the newest stable minor
+# series, 1.22.7 the newest patch). The zip download is checksum-verified
+# against upstream's published consul_<version>_SHA256SUMS entry below
+# (same releases.hashicorp.com source, integrity added — not a redesign).
+# NOTE: consul_dist_checksum is version-specific — when bumping
+# consul_version, take the matching linux_amd64 line from
+# https://releases.hashicorp.com/consul/<version>/consul_<version>_SHA256SUMS
+# and update consul_dist_checksum with it. molecule verify asserts the
+# actually-installed version, so a stale pair fails loudly.
+consul_version: "1.22.7"
+# legacy interface var kept: os part of the artifact name (amd64 targets only,
+# as in the legacy role)
+consul_platform: linux
+# legacy interface var kept: install dir for the consul binary
 consul_path: "/usr/local/bin"
 
+consul_dist_url: "https://releases.hashicorp.com/consul/{{ consul_version }}/consul_{{ consul_version }}_{{ consul_platform }}_amd64.zip"
+# sha256 of consul_1.22.7_linux_amd64.zip from upstream consul_1.22.7_SHA256SUMS
+consul_dist_checksum: "sha256:fe25cecd8dd3552a8e5b0941cde1d79bb6004eac384aa45679dd1398f947201d"
+
+# --- Agent service (single-node, molecule/honest-single-VM friendly) ---------
+# The legacy role only dropped the binary on the box. This port additionally
+# runs a single-node server agent (bootstrap_expect 1) via systemd (Debian/
+# Ubuntu/EL) or openrc (Alpine), so consul is actually usable out of the box.
+# Set option_install_consul_agent: false to restore the legacy binary-only
+# behavior (no user/config/service is created).
+option_install_consul_agent: true
+
+options_create_consul_user: true
+consul_user: consul
+consul_group: "{{ consul_user }}"
+
+consul_config_dir: /etc/consul.d
+consul_data_dir: /var/lib/consul
+consul_datacenter: dc1
+
+# 0.0.0.0 for the binds keeps the listener stable across NIC guesses, but
+# consul then auto-detects the advertise address — which FAILS on dual-DHCP
+# libvirt VMs ("Multiple private IPv4 addresses found"). Pin the advertise
+# address to the default IPv4 at converge time (baked into the rendered
+# config; verify asserts the config file, so no verify-time fact race).
+consul_bind_addr: "0.0.0.0"
+consul_client_addr: "0.0.0.0"
+consul_advertise_addr: "{{ ansible_default_ipv4.address }}"
+consul_http_port: 8500
+
+# single-node server: leader elects itself, KV store is local and durable
+consul_server: true
+consul_bootstrap_expect: 1

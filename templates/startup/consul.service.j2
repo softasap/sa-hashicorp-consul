@@ -1,0 +1,15 @@
+[Unit]
+Description=HashiCorp Consul agent
+Documentation=https://developer.hashicorp.com/consul/docs/agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ consul_user }}
+Group={{ consul_group }}
+ExecStart={{ consul_path }}/consul agent -config-dir={{ consul_config_dir }}
+Restart=on-failure
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

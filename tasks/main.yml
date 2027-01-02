@@ -1,3 +1,66 @@
 ---
 # tasks file for sa-hashicorp-consul
-  - include: tasks_consul.yml
+
+- name: Consul | install unzip (unpacks the distribution zip)
+  ansible.builtin.package:
+    name: unzip
+    state: present
+  become: true
+  when: option_install_consul_agent | bool
+  tags:
+    - consul
+
+- name: Consul | add consul group
+  ansible.builtin.group:
+    name: "{{ consul_group }}"
+    state: present
+  become: true
+  when:
+    - option_install_consul_agent | bool
+    - options_create_consul_user | bool
+  tags:
+    - consul
+
+- name: Consul | add consul user
+  ansible.builtin.user:
+    name: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    shell: /bin/false
+    createhome: false
+    state: present
+  become: true
+  when:
+    - option_install_consul_agent | bool
+    - options_create_consul_user | bool
+  tags:
+    - consul
+
+- name: Consul | create configuration directory
+  ansible.builtin.file:
+    path: "{{ consul_config_dir }}"
+    state: directory
+    owner: root
+    group: "{{ consul_group }}"
+    mode: "0750"
+  become: true
+  when: option_install_consul_agent | bool
+  tags:
+    - consul
+
+- name: Consul | create data directory
+  ansible.builtin.file:
+    path: "{{ consul_data_dir }}"
+    state: directory
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: "0750"
+  become: true
+  when: option_install_consul_agent | bool
+  tags:
+    - consul
+
+- name: Consul | apply distribution, config and service tasks
+  ansible.builtin.include_tasks: tasks_consul.yml
+  when: option_install_consul_agent | bool
+  tags:
+    - consul

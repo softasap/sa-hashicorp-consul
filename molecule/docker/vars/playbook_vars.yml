@@ -1,0 +1,4 @@
+---
+# Molecule-only role overrides (docker scenario). Same rationale as the
+# default scenario: non-default datacenter proves the templating path.
+consul_datacenter: molecule-dc

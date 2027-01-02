@@ -1,0 +1,251 @@
+---
+# Ansible verifier playbook for the default (libvirt) scenario.
+# Acceptance per AGENTS.md for this lane:
+#  1. binary present + executable, dedicated user, service running+enabled
+#     (systemd; openrc started+enabled on alpine)
+#  2. HTTP API listener bound on 8500
+#  3. GOLD: real KV round-trip through the agent — consul kv put then kv get
+#     returns the exact value (CLI drives the HTTP API — the consumer path);
+#     plus consul members lists the local node (agent + gossip alive)
+#  4. leader/status sanity: /v1/status/leader returns a leader (server mode)
+#  5. config-templating assert: molecule override (datacenter=molecule-dc)
+#     AND role defaults (bootstrap_expect=1, data_dir) observable in the
+#     running agent's rendered config
+#
+# NOTE: verify is a separate play — role defaults are NOT loaded here, so every
+# role variable is resolved from inventory host vars with a fallback default.
+- name: Verify sa-hashicorp-consul
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    consul_version: "{{ hostvars[inventory_hostname].consul_version | default('1.22.7') }}"
+    consul_path: "{{ hostvars[inventory_hostname].consul_path | default('/usr/local/bin') }}"
+    consul_user: "{{ hostvars[inventory_hostname].consul_user | default('consul') }}"
+    consul_config_dir: "{{ hostvars[inventory_hostname].consul_config_dir | default('/etc/consul.d') }}"
+    consul_data_dir: "{{ hostvars[inventory_hostname].consul_data_dir | default('/var/lib/consul') }}"
+    consul_http_port: "{{ hostvars[inventory_hostname].consul_http_port | default(8500) }}"
+    consul_client_addr: "{{ hostvars[inventory_hostname].consul_client_addr | default('0.0.0.0') }}"
+  tasks:
+    - name: Include molecule role overrides
+      # verify is a separate play — the converge-time include_vars does not
+      # carry over; without this the datacenter override would resolve to
+      # the role default here and the templating assert would compare the
+      # wrong value (minio lane lesson).
+      ansible.builtin.include_vars: "vars/playbook_vars.yml"
+
+    - name: Verify | Assert consul binary is present at the configured path
+      ansible.builtin.stat:
+        path: "{{ consul_path }}/consul"
+      register: consul_binary
+
+    - name: Verify | Assert binary exists and is executable
+      ansible.builtin.assert:
+        that:
+          - consul_binary.stat.exists
+          - consul_binary.stat.executable
+        fail_msg: "{{ consul_path }}/consul not found or not executable"
+        success_msg: "consul binary present at {{ consul_binary.stat.path }} (dedicated user {{ consul_user }})"
+
+    - name: Verify | Assert dedicated service user exists
+      ansible.builtin.command: "id {{ consul_user }}"
+      changed_when: false
+      register: consul_user_check
+      # noqa: command-instead-of-module
+
+    - name: Verify | Evaluate user check
+      ansible.builtin.assert:
+        that:
+          - consul_user_check.rc == 0
+        fail_msg: "user {{ consul_user }} does not exist"
+        success_msg: "dedicated user present ({{ consul_user_check.stdout }})"
+
+    - name: Verify | Report installed consul version
+      ansible.builtin.command: "{{ consul_path }}/consul version"
+      changed_when: false
+      register: consul_version_out
+
+    - name: Verify | Assert installed version matches the pin {{ consul_version }}
+      ansible.builtin.assert:
+        that:
+          - "'Consul v' ~ consul_version in consul_version_out.stdout"
+          - consul_version_out.stdout_lines | length > 0
+        fail_msg: "installed consul is not {{ consul_version }}: {{ consul_version_out.stdout_lines | default(['no output']) | first }}"
+        success_msg: "consul version reports installed {{ consul_version_out.stdout_lines | first }} (matches pinned {{ consul_version }})"
+
+    - name: Verify | Assert service is active (systemd)
+      ansible.builtin.command: systemctl is-active consul
+      changed_when: false
+      register: consul_active
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service is enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled consul
+      changed_when: false
+      register: consul_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert consul running and enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - consul_active.stdout | trim == 'active'
+          - consul_enabled.stdout | trim == 'enabled'
+        fail_msg: "consul service is not running/enabled ({{ consul_active.stdout | trim }}/{{ consul_enabled.stdout | trim }})"
+        success_msg: "consul systemd service is running and enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Collect openrc service state (alpine)
+      ansible.builtin.command: rc-service consul status
+      changed_when: false
+      failed_when: false
+      register: consul_openrc_status
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Collect openrc enabled state (alpine)
+      ansible.builtin.command: rc-update show default
+      changed_when: false
+      register: consul_openrc_enabled
+      # noqa: command-instead-of-module
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Assert consul started and enabled (openrc)
+      ansible.builtin.assert:
+        that:
+          - consul_openrc_status.stdout | trim is search('started')
+          - consul_openrc_enabled.stdout is search('consul')
+        fail_msg: "consul openrc service not started/enabled ({{ consul_openrc_status.stdout | trim }})"
+        success_msg: "consul openrc service is started and enabled"
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Read the rendered agent config
+      # config file is the authoritative record of what the role CONFIGURED —
+      # do not re-guess addresses via facts (may race on multi-NIC hosts).
+      ansible.builtin.slurp:
+        src: "{{ consul_config_dir }}/consul.json"
+      register: consul_config_raw
+
+    - name: Verify | Decode agent config
+      ansible.builtin.set_fact:
+        consul_config: "{{ consul_config_raw.content | b64decode | from_json }}"
+
+    - name: Verify | Assert templated properties observable in the running agent config
+      # molecule override path: consul_datacenter=molecule-dc lands in the config;
+      # role defaults path: bootstrap_expect 1 + data_dir as shipped by defaults.
+      ansible.builtin.assert:
+        that:
+          - consul_config.datacenter == 'molecule-dc'
+          - consul_config.server | bool
+          - consul_config.bootstrap_expect | int == 1
+          - consul_config.data_dir == consul_data_dir
+          - consul_config.ports.http | int == (consul_http_port | int)
+        fail_msg: "rendered config does not reflect templated vars: {{ consul_config }}"
+        success_msg: "templated config observable: datacenter={{ consul_config.datacenter }} bootstrap_expect={{ consul_config.bootstrap_expect }} data_dir={{ consul_config.data_dir }} http={{ consul_config.ports.http }}"
+
+    - name: Verify | Collect TCP listeners (ss)
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: consul_listeners_ss
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Collect TCP listeners (netstat, alpine busybox)
+      ansible.builtin.command: netstat -tln
+      changed_when: false
+      register: consul_listeners_netstat
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Assert HTTP API listener bound on 8500
+      vars:
+        consul_listener_dump: "{{ consul_listeners_ss.stdout if ansible_os_family != 'Alpine' else consul_listeners_netstat.stdout }}"
+      ansible.builtin.assert:
+        that:
+          # consul binds the IPv6 dualstack wildcard → ss renders *:8500;
+          # match ANY listener whose port column is the http port (the
+          # \s guard stops 8500 matching 85000).
+          - consul_listener_dump is search(':' ~ consul_http_port ~ '\s')
+        fail_msg: "no HTTP API listener bound on port {{ consul_http_port }}"
+        success_msg: "consul HTTP API listener bound on port {{ consul_http_port }}"
+
+    - name: Verify | GOLD | Wait for leader election (bounded readiness retry)
+      # bounded retry — never sleep; before election the endpoint answers
+      # 500 / empty leader. This is the readiness gate for the KV round-trip.
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ consul_http_port }}/v1/status/leader"
+        return_content: false
+      register: consul_leader_res
+      until:
+        - consul_leader_res.status == 200
+        - consul_leader_res.json | default('') | length > 2
+      retries: 12
+      delay: 5
+
+    - name: Verify | Assert a leader is elected (server mode)
+      ansible.builtin.assert:
+        that:
+          - consul_leader_res.json | length > 2
+        fail_msg: "no leader elected: {{ consul_leader_res.json }}"
+        success_msg: "leader elected: {{ consul_leader_res.json }}"
+
+    - name: Verify | GOLD | List cluster members through the local agent
+      ansible.builtin.command:
+        argv:
+          - "{{ consul_path }}/consul"
+          - members
+      environment:
+        CONSUL_HTTP_ADDR: "127.0.0.1:{{ consul_http_port }}"
+      changed_when: false
+      timeout: 15
+      register: consul_members
+
+    - name: Verify | Assert local node is listed (agent + gossip alive)
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in consul_members.stdout
+          - "'alive' in consul_members.stdout"
+        fail_msg: "local node missing from consul members: {{ consul_members.stdout }}"
+        success_msg: "consul members lists the local node ({{ consul_members.stdout_lines | first }})"
+
+    - name: Verify | GOLD | Put a unique KV entry through the HTTP API
+      ansible.builtin.command:
+        argv:
+          - "{{ consul_path }}/consul"
+          - kv
+          - put
+          - molecule/gold
+          - "consul-gold-{{ inventory_hostname }}-2026-12-29"
+      environment:
+        CONSUL_HTTP_ADDR: "127.0.0.1:{{ consul_http_port }}"
+      changed_when: true
+      timeout: 15
+      register: consul_gold_put
+
+    - name: Verify | GOLD | Assert kv put succeeded
+      ansible.builtin.assert:
+        that:
+          - consul_gold_put.rc == 0
+          - "'Success' in consul_gold_put.stdout"
+        fail_msg: "kv put failed: {{ consul_gold_put }}"
+        success_msg: "kv put molecule/gold accepted"
+
+    - name: Verify | GOLD | Get the KV entry back
+      ansible.builtin.command:
+        argv:
+          - "{{ consul_path }}/consul"
+          - kv
+          - get
+          - molecule/gold
+      environment:
+        CONSUL_HTTP_ADDR: "127.0.0.1:{{ consul_http_port }}"
+      changed_when: false
+      timeout: 15
+      register: consul_gold_get
+
+    - name: Verify | GOLD | Assert KV round-trip payload matches exactly
+      ansible.builtin.assert:
+        that:
+          - consul_gold_get.rc == 0
+          - consul_gold_get.stdout | trim == ("consul-gold-" ~ inventory_hostname ~ "-2026-12-29")
+        fail_msg: "GOLD round-trip payload mismatch: {{ consul_gold_get.stdout | trim }}"
+        success_msg: "GOLD KV round-trip OK — consul kv put/get against 127.0.0.1:{{ consul_http_port }} returned payload '{{ consul_gold_get.stdout | trim }}'"
