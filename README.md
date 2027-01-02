@@ -1,7 +1,7 @@
 sa-hashicorp-consul
 ===================
 
-[![CI](https://github.com/softasap/sa-hashicorp-consul/actions/workflows/ci.yml/badge.svg)](https://github.com/softasap/sa-hashicorp-consul/actions/workflows/ci.yml)
+[![Build Status](https://github.com/softasap/sa-hashicorp-consul/workflows/CI/badge.svg?event=push)](https://github.com/softasap/sa-hashicorp-consul/actions?query=workflow%3ACI)
 
 
 Installs [HashiCorp Consul](https://developer.hashicorp.com/consul) (agent +
