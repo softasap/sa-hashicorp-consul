@@ -1,2 +1,22 @@
 ---
 # handlers file for sa-hashicorp-consul
+
+- name: Restart consul
+  # unit/template changes need daemon-reload before restart
+  ansible.builtin.systemd:
+    name: consul
+    state: restarted
+    daemon_reload: true
+    enabled: true
+  become: true
+  when: ansible_service_mgr == 'systemd'
+  listen: Restart consul
+
+- name: Restart consul (openrc)
+  ansible.builtin.service:
+    name: consul
+    state: restarted
+    enabled: true
+  become: true
+  when: ansible_service_mgr != 'systemd'
+  listen: Restart consul

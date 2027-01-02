@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+
+name="consul"
+description="HashiCorp Consul agent"
+command="{{ consul_path }}/consul"
+command_args="agent -config-dir={{ consul_config_dir }}"
+command_background="yes"
+command_user="{{ consul_user }}:{{ consul_group }}"
+pidfile="/run/consul.pid"
+output_log="/var/log/consul/agent.log"
+error_log="/var/log/consul/agent-error.log"
+
+depend() {
+  need net
+  after firewall
+}

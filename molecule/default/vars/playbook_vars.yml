@@ -1,0 +1,6 @@
+---
+# Molecule-only role overrides. The datacenter override is deliberately
+# non-default: verify asserts it lands in the running agent's config, proving
+# the templating + var-precedence path end to end. Role defaults
+# (bootstrap_expect 1) are asserted alongside as the defaults path.
+consul_datacenter: molecule-dc
